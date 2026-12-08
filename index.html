@@ -4,8 +4,6 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>ਸੰਸਥਾ ਸੇਵਾ ਕੈਸ਼ਬੁੱਕ (Live Sync)</title>
-  <link rel="icon" type="image/png" href="logo.png">
-<link rel="apple-touch-icon" href="logo.png">
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
   <style>
@@ -45,20 +43,32 @@
       availableYears.push(y.toString());
     }
 
-    // ਮੌਜੂਦਾ ਮਿਤੀ ਤੋਂ ਸਾਲ ਅਤੇ ਮਹੀਨਾ ਕੱਢਣਾ (Real-time auto-detect)
+    // ਮੌਜੂਦਾ ਮਿਤੀ ਤੋਂ ਚਾਲੂ ਸਾਲ ਅਤੇ ਮਹੀਨਾ ਕੱਢਣਾ (ਹਮੇਸ਼ਾ ਮੌਜੂਦਾ ਮਹੀਨਾ ਖੁੱਲ੍ਹੇਗਾ)
     const todayObj = new Date();
     const currentRealYear = todayObj.getFullYear().toString();
     const currentRealMonthName = monthNames[todayObj.getMonth()];
 
-    // ਪਹਿਲਾਂ ਬੰਦ ਕੀਤੇ ਮਹੀਨੇ ਦੀ ਮੈਮੋਰੀ (localStorage) ਜਾਂ ਮੌਜੂਦਾ ਚਾਲੂ ਮਹੀਨਾ
-    let selectedYear = localStorage.getItem('sanstha_selected_year') || (availableYears.includes(currentRealYear) ? currentRealYear : '2026');
-    let selectedMonthName = localStorage.getItem('sanstha_selected_month') || currentRealMonthName;
+    let selectedYear = availableYears.includes(currentRealYear) ? currentRealYear : '2026';
+    let selectedMonthName = currentRealMonthName;
     let viewingMonth = `${selectedMonthName} ${selectedYear}`;
 
     let allMonthsData = {};
     let currentTableFilter = 'all'; // 'all', 'credit', 'debit'
+    let hasMigratedDates = false;
 
-    // ਲਾਈਵ ਸਿੰਕ
+    // ਮਿਤੀ (YYYY-MM-DD) ਤੋਂ ਸਹੀ "ਮਹੀਨਾ ਸਾਲ" ਕੱਢਣ ਵਾਲਾ ਫੰਕਸ਼ਨ
+    function getMonthKeyFromDate(dateStr) {
+      if (!dateStr || !dateStr.includes('-')) return null;
+      const parts = dateStr.split('-');
+      const yr = parts[0];
+      const moIdx = parseInt(parts[1], 10) - 1;
+      if (moIdx >= 0 && moIdx < 12 && availableYears.includes(yr)) {
+        return `${monthNames[moIdx]} ${yr}`;
+      }
+      return null;
+    }
+
+    // ਲਾਈਵ ਸਿੰਕ ਅਤੇ ਗ਼ਲਤ ਮਹੀਨੇ ਵਿੱਚ ਪਈਆਂ ਐਂਟਰੀਆਂ ਨੂੰ ਸਹੀ ਮਹੀਨੇ ਵਿੱਚ ਭੇਜਣਾ
     const monthsRef = collection(db, "months_records");
     onSnapshot(monthsRef, async (snapshot) => {
       document.getElementById('syncStatus').innerText = 'ਲਾਈਵ ਸਿੰਕ (Connected)';
@@ -71,6 +81,7 @@
 
       allMonthsData = {};
 
+      // ਪਹਿਲਾਂ ਪੁਰਾਣੇ ਬਿਨਾਂ ਸਾਲ ਵਾਲੇ ਨਾਮ (ਜਿਵੇਂ ਇਕੱਲਾ "ਅਗਸਤ") ਠੀਕ ਕਰੋ
       for (let rawKey of Object.keys(rawData)) {
         let normalizedKey = rawKey;
         const hasYear = /\d{4}/.test(rawKey);
@@ -82,13 +93,46 @@
             const uniqueCombined = Array.from(new Map(combined.map(item => [item.id, item])).values());
             await setDoc(doc(db, "months_records", normalizedKey), { records: uniqueCombined });
             await deleteDoc(doc(db, "months_records", rawKey));
-            continue;
+            return; // ਅਗਲੇ ਸਨੈਪਸ਼ਾਟ ਵਿੱਚ ਤਾਜ਼ਾ ਡਾਟਾ ਆ ਜਾਵੇਗਾ
           }
         }
 
         const currentList = allMonthsData[normalizedKey] || [];
         const mergedList = [...currentList, ...(rawData[rawKey] || [])];
         allMonthsData[normalizedKey] = Array.from(new Map(mergedList.map(item => [item.id, item])).values());
+      }
+
+      // ਹੁਣ ਹਰ ਐਂਟਰੀ ਦੀ ਮਿਤੀ (Date) ਚੈੱਕ ਕਰੋ: ਜੇ ਦਸੰਬਰ ਦੀ ਐਂਟਰੀ ਨਵੰਬਰ ਵਿੱਚ ਪਈ ਹੈ ਤਾਂ ਦਸੰਬਰ ਵਿੱਚ ਭੇਜੋ
+      if (!hasMigratedDates) {
+        let modifiedKeys = new Set();
+
+        for (let mKey of Object.keys(allMonthsData)) {
+          const list = allMonthsData[mKey] || [];
+          let keepInCurrent = [];
+
+          for (let item of list) {
+            const correctKey = getMonthKeyFromDate(item.date);
+            if (correctKey && correctKey !== mKey && !item.name.includes('Opening Balance')) {
+              if (!allMonthsData[correctKey]) allMonthsData[correctKey] = [];
+              allMonthsData[correctKey].push(item);
+              modifiedKeys.add(mKey);
+              modifiedKeys.add(correctKey);
+            } else {
+              keepInCurrent.push(item);
+            }
+          }
+          allMonthsData[mKey] = keepInCurrent;
+        }
+
+        if (modifiedKeys.size > 0) {
+          hasMigratedDates = true;
+          for (let keyToSave of modifiedKeys) {
+            const uniqueRecords = Array.from(new Map((allMonthsData[keyToSave] || []).map(i => [i.id, i])).values());
+            await setDoc(doc(db, "months_records", keyToSave), { records: uniqueRecords });
+          }
+          return;
+        }
+        hasMigratedDates = true;
       }
 
       initDropdowns();
@@ -132,7 +176,6 @@
 
     window.onYearChange = function(newYear) {
       selectedYear = newYear;
-      localStorage.setItem('sanstha_selected_year', selectedYear);
       viewingMonth = `${selectedMonthName} ${selectedYear}`;
       populateMonthOptions();
       resetFormToNew();
@@ -141,7 +184,6 @@
 
     window.onMonthChange = function(newMonth) {
       selectedMonthName = newMonth;
-      localStorage.setItem('sanstha_selected_month', selectedMonthName);
       viewingMonth = `${selectedMonthName} ${selectedYear}`;
       resetFormToNew();
       renderApp();
@@ -178,13 +220,28 @@
       const date = document.getElementById('date').value;
       const amount = parseFloat(document.getElementById('amount').value);
 
-      if (!name || isNaN(amount) || !date || !viewingMonth) return;
+      if (!name || isNaN(amount) || !date) return;
 
-      let records = allMonthsData[viewingMonth] ? [...allMonthsData[viewingMonth]] : [];
+      // ਮਿਤੀ ਦੇ ਹਿਸਾਬ ਨਾਲ ਸਹੀ ਮਹੀਨਾ ਪਛਾਣੋ (ਉਦਾਹਰਣ: 2026-12-08 -> ਦਸੰਬਰ 2026)
+      const targetMonthKey = getMonthKeyFromDate(date) || viewingMonth;
 
       if (editId) {
-        records = records.map(t => t.id === editId ? { ...t, type, name, phone, date, amount } : t);
+        // ਜੇ ਐਡਿਟ ਕਰਦੇ ਸਮੇਂ ਮਿਤੀ ਬਦਲ ਕੇ ਕਿਸੇ ਹੋਰ ਮਹੀਨੇ ਦੀ ਕਰ ਦਿੱਤੀ ਗਈ ਹੋਵੇ
+        if (targetMonthKey !== viewingMonth) {
+          let oldMonthRecords = (allMonthsData[viewingMonth] || []).filter(t => t.id !== editId);
+          let newMonthRecords = allMonthsData[targetMonthKey] ? [...allMonthsData[targetMonthKey]] : [];
+          newMonthRecords.unshift({ id: editId, type, name, phone, date, amount });
+
+          await setDoc(doc(db, "months_records", viewingMonth), { records: oldMonthRecords });
+          await setDoc(doc(db, "months_records", targetMonthKey), { records: newMonthRecords });
+        } else {
+          let records = (allMonthsData[viewingMonth] || []).map(t => 
+            t.id === editId ? { ...t, type, name, phone, date, amount } : t
+          );
+          await setDoc(doc(db, "months_records", viewingMonth), { records });
+        }
       } else {
+        let records = allMonthsData[targetMonthKey] ? [...allMonthsData[targetMonthKey]] : [];
         records.unshift({
           id: Date.now().toString(),
           type,
@@ -193,10 +250,20 @@
           date,
           amount
         });
+        await setDoc(doc(db, "months_records", targetMonthKey), { records });
       }
 
-      await setDoc(doc(db, "months_records", viewingMonth), { records });
+      // ਆਪਣੇ-ਆਪ ਉਸੇ ਮਹੀਨੇ 'ਤੇ ਸਵਿੱਚ ਕਰੋ ਜਿਸ ਮਿਤੀ ਦੀ ਐਂਟਰੀ ਪਾਈ ਗਈ ਹੈ
+      const [mPart, yPart] = targetMonthKey.split(' ');
+      if (mPart && yPart) {
+        selectedMonthName = mPart;
+        selectedYear = yPart;
+        viewingMonth = targetMonthKey;
+      }
+
       resetFormToNew();
+      initDropdowns();
+      renderApp();
     };
 
     window.deleteEntry = async function(id) {
@@ -260,14 +327,22 @@
       document.getElementById('entryFormCard').scrollIntoView({ behavior: 'smooth' });
     };
 
+    // ਲੋਕਲ ਟਾਈਮਜ਼ੋਨ ਮੁਤਾਬਕ ਅੱਜ ਦੀ ਸਹੀ ਮਿਤੀ (YYYY-MM-DD)
+    function getTodayLocalISO() {
+      const now = new Date();
+      const offset = now.getTimezoneOffset();
+      const localDate = new Date(now.getTime() - (offset * 60 * 1000));
+      return localDate.toISOString().split('T')[0];
+    }
+
     window.resetFormToNew = function() {
       document.getElementById('editEntryId').value = '';
       document.getElementById('name').value = '';
       document.getElementById('phone').value = '';
       document.getElementById('amount').value = '';
-      document.getElementById('date').value = new Date().toISOString().split('T')[0];
+      document.getElementById('date').value = getTodayLocalISO();
 
-      document.getElementById('formHeaderTitle').innerHTML = `<i class="fa-solid fa-circle-plus text-indigo-600"></i> ${viewingMonth} ਵਿੱਚ ਨਵੀਂ ਐਂਟਰੀ ਦਰਜ ਕਰੋ`;
+      document.getElementById('formHeaderTitle').innerHTML = `<i class="fa-solid fa-circle-plus text-indigo-600"></i> ਨਵੀਂ ਐਂਟਰੀ ਦਰਜ ਕਰੋ`;
       document.getElementById('submitBtn').innerText = 'ਐਂਟਰੀ ਸੇਵ ਕਰੋ';
       document.getElementById('submitBtn').className = 'w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white font-medium px-6 py-2.5 rounded-lg shadow transition';
       document.getElementById('cancelEditBtn').classList.add('hidden');
@@ -469,6 +544,9 @@
       link.click();
       document.body.removeChild(link);
     };
+
+    // ਪੇਜ ਲੋਡ ਹੁੰਦੇ ਹੀ ਅੱਜ ਦੀ ਲੋਕਲ ਮਿਤੀ ਭਰੋ
+    document.getElementById('date').value = getTodayLocalISO();
   </script>
 </head>
 <body class="bg-slate-50 min-h-screen text-slate-800 pb-16">
@@ -704,8 +782,5 @@
     </div>
   </div>
 
-  <script>
-    document.getElementById('date').value = new Date().toISOString().split('T')[0];
-  </script>
 </body>
 </html>
