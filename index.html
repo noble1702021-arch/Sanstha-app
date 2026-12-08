@@ -43,7 +43,7 @@
       availableYears.push(y.toString());
     }
 
-    // ਮੌਜੂਦਾ ਮਿਤੀ ਤੋਂ ਚਾਲੂ ਸਾਲ ਅਤੇ ਮਹੀਨਾ ਕੱਢਣਾ (ਹਮੇਸ਼ਾ ਮੌਜੂਦਾ ਮਹੀਨਾ ਖੁੱਲ੍ਹੇਗਾ)
+    // ਮੌਜੂਦਾ ਮਿਤੀ ਤੋਂ ਚਾਲੂ ਸਾਲ ਅਤੇ ਮਹੀਨਾ ਕੱਢਣਾ
     const todayObj = new Date();
     const currentRealYear = todayObj.getFullYear().toString();
     const currentRealMonthName = monthNames[todayObj.getMonth()];
@@ -56,16 +56,71 @@
     let currentTableFilter = 'all'; // 'all', 'credit', 'debit'
     let hasMigratedDates = false;
 
-    // ਮਿਤੀ (YYYY-MM-DD) ਤੋਂ ਸਹੀ "ਮਹੀਨਾ ਸਾਲ" ਕੱਢਣ ਵਾਲਾ ਫੰਕਸ਼ਨ
+    // ਹਰ ਕਿਸਮ ਦੇ ਡੇਟ ਫਾਰਮੈਟ (YYYY-MM-DD ਜਾਂ DD/MM/YYYY) ਤੋਂ ਸਹੀ "ਮਹੀਨਾ ਸਾਲ" ਕੱਢਣਾ
     function getMonthKeyFromDate(dateStr) {
-      if (!dateStr || !dateStr.includes('-')) return null;
-      const parts = dateStr.split('-');
-      const yr = parts[0];
-      const moIdx = parseInt(parts[1], 10) - 1;
-      if (moIdx >= 0 && moIdx < 12 && availableYears.includes(yr)) {
-        return `${monthNames[moIdx]} ${yr}`;
+      if (!dateStr) return null;
+      const clean = dateStr.toString().trim();
+      let yr = null;
+      let mo = null;
+
+      if (clean.includes('-')) {
+        const parts = clean.split('-');
+        if (parts[0].length === 4) {
+          yr = parts[0];
+          mo = parseInt(parts[1], 10);
+        } else if (parts[2] && parts[2].length === 4) {
+          yr = parts[2];
+          mo = parseInt(parts[1], 10);
+        }
+      } else if (clean.includes('/')) {
+        const parts = clean.split('/');
+        if (parts[2] && parts[2].length === 4) {
+          yr = parts[2];
+          mo = parseInt(parts[1], 10);
+        } else if (parts[0].length === 4) {
+          yr = parts[0];
+          mo = parseInt(parts[1], 10);
+        }
+      }
+
+      if (yr && mo >= 1 && mo <= 12 && availableYears.includes(yr)) {
+        return `${monthNames[mo - 1]} ${yr}`;
       }
       return null;
+    }
+
+    // ਕਿਸੇ ਵੀ "ਮਹੀਨਾ ਸਾਲ" ਨੂੰ ਲੜੀਵਾਰ ਨੰਬਰ ਵਿੱਚ ਬਦਲਣਾ ਤਾਂ ਜੋ ਪਿਛਲਾ ਬਕਾਇਆ ਕੈਲਕੂਲੇਟ ਹੋ ਸਕੇ
+    function getMonthSerialIndex(monthKey) {
+      const parts = monthKey.split(' ');
+      if (parts.length !== 2) return -1;
+      const mIdx = monthNames.indexOf(parts[0]);
+      const yr = parseInt(parts[1], 10);
+      if (mIdx === -1 || isNaN(yr)) return -1;
+      return yr * 12 + mIdx;
+    }
+
+    // ਚੁਣੇ ਹੋਏ ਮਹੀਨੇ ਤੋਂ ਪਹਿਲਾਂ ਤੱਕ ਦਾ ਬਚਿਆ ਹੋਇਆ ਬੈਲੈਂਸ (Carry Forward) ਕੱਢਣਾ
+    function calculatePreviousBalance(targetMonthKey) {
+      const targetIndex = getMonthSerialIndex(targetMonthKey);
+      if (targetIndex === -1) return 0;
+
+      let prevCredit = 0;
+      let prevDebit = 0;
+
+      Object.keys(allMonthsData).forEach(mKey => {
+        const idx = getMonthSerialIndex(mKey);
+        if (idx !== -1 && idx < targetIndex) {
+          const list = allMonthsData[mKey] || [];
+          list.forEach(item => {
+            if (!item.name || !item.name.includes('Opening Balance')) {
+              if (item.type === 'credit') prevCredit += Number(item.amount) || 0;
+              else prevDebit += Number(item.amount) || 0;
+            }
+          });
+        }
+      });
+
+      return prevCredit - prevDebit;
     }
 
     // ਲਾਈਵ ਸਿੰਕ ਅਤੇ ਗ਼ਲਤ ਮਹੀਨੇ ਵਿੱਚ ਪਈਆਂ ਐਂਟਰੀਆਂ ਨੂੰ ਸਹੀ ਮਹੀਨੇ ਵਿੱਚ ਭੇਜਣਾ
@@ -81,7 +136,7 @@
 
       allMonthsData = {};
 
-      // ਪਹਿਲਾਂ ਪੁਰਾਣੇ ਬਿਨਾਂ ਸਾਲ ਵਾਲੇ ਨਾਮ (ਜਿਵੇਂ ਇਕੱਲਾ "ਅਗਸਤ") ਠੀਕ ਕਰੋ
+      // ਬਿਨਾਂ ਸਾਲ ਵਾਲੇ ਪੁਰਾਣੇ ਨਾਮ ਠੀਕ ਕਰੋ
       for (let rawKey of Object.keys(rawData)) {
         let normalizedKey = rawKey;
         const hasYear = /\d{4}/.test(rawKey);
@@ -93,7 +148,7 @@
             const uniqueCombined = Array.from(new Map(combined.map(item => [item.id, item])).values());
             await setDoc(doc(db, "months_records", normalizedKey), { records: uniqueCombined });
             await deleteDoc(doc(db, "months_records", rawKey));
-            return; // ਅਗਲੇ ਸਨੈਪਸ਼ਾਟ ਵਿੱਚ ਤਾਜ਼ਾ ਡਾਟਾ ਆ ਜਾਵੇਗਾ
+            return;
           }
         }
 
@@ -102,7 +157,7 @@
         allMonthsData[normalizedKey] = Array.from(new Map(mergedList.map(item => [item.id, item])).values());
       }
 
-      // ਹੁਣ ਹਰ ਐਂਟਰੀ ਦੀ ਮਿਤੀ (Date) ਚੈੱਕ ਕਰੋ: ਜੇ ਦਸੰਬਰ ਦੀ ਐਂਟਰੀ ਨਵੰਬਰ ਵਿੱਚ ਪਈ ਹੈ ਤਾਂ ਦਸੰਬਰ ਵਿੱਚ ਭੇਜੋ
+      // ਹੁਣ ਹਰ ਐਂਟਰੀ ਦੀ ਮਿਤੀ (Date) ਚੈੱਕ ਕਰੋ: ਜੇ ਦਸੰਬਰ (12) ਦੀ ਐਂਟਰੀ ਨਵੰਬਰ ਵਿੱਚ ਪਈ ਹੈ ਤਾਂ ਦਸੰਬਰ ਵਿੱਚ ਭੇਜੋ
       if (!hasMigratedDates) {
         let modifiedKeys = new Set();
 
@@ -112,7 +167,7 @@
 
           for (let item of list) {
             const correctKey = getMonthKeyFromDate(item.date);
-            if (correctKey && correctKey !== mKey && !item.name.includes('Opening Balance')) {
+            if (correctKey && correctKey !== mKey && (!item.name || !item.name.includes('Opening Balance'))) {
               if (!allMonthsData[correctKey]) allMonthsData[correctKey] = [];
               allMonthsData[correctKey].push(item);
               modifiedKeys.add(mKey);
@@ -164,7 +219,8 @@
 
       monthNames.forEach(m => {
         const fullKey = `${m} ${selectedYear}`;
-        const hasData = allMonthsData[fullKey] && allMonthsData[fullKey].length > 0;
+        const realEntries = (allMonthsData[fullKey] || []).filter(i => !i.name || !i.name.includes('Opening Balance'));
+        const hasData = realEntries.length > 0;
         const opt = document.createElement('option');
         opt.value = m;
         opt.text = hasData ? `${m} •` : m;
@@ -222,11 +278,9 @@
 
       if (!name || isNaN(amount) || !date) return;
 
-      // ਮਿਤੀ ਦੇ ਹਿਸਾਬ ਨਾਲ ਸਹੀ ਮਹੀਨਾ ਪਛਾਣੋ (ਉਦਾਹਰਣ: 2026-12-08 -> ਦਸੰਬਰ 2026)
       const targetMonthKey = getMonthKeyFromDate(date) || viewingMonth;
 
       if (editId) {
-        // ਜੇ ਐਡਿਟ ਕਰਦੇ ਸਮੇਂ ਮਿਤੀ ਬਦਲ ਕੇ ਕਿਸੇ ਹੋਰ ਮਹੀਨੇ ਦੀ ਕਰ ਦਿੱਤੀ ਗਈ ਹੋਵੇ
         if (targetMonthKey !== viewingMonth) {
           let oldMonthRecords = (allMonthsData[viewingMonth] || []).filter(t => t.id !== editId);
           let newMonthRecords = allMonthsData[targetMonthKey] ? [...allMonthsData[targetMonthKey]] : [];
@@ -253,7 +307,6 @@
         await setDoc(doc(db, "months_records", targetMonthKey), { records });
       }
 
-      // ਆਪਣੇ-ਆਪ ਉਸੇ ਮਹੀਨੇ 'ਤੇ ਸਵਿੱਚ ਕਰੋ ਜਿਸ ਮਿਤੀ ਦੀ ਐਂਟਰੀ ਪਾਈ ਗਈ ਹੈ
       const [mPart, yPart] = targetMonthKey.split(' ');
       if (mPart && yPart) {
         selectedMonthName = mPart;
@@ -327,7 +380,6 @@
       document.getElementById('entryFormCard').scrollIntoView({ behavior: 'smooth' });
     };
 
-    // ਲੋਕਲ ਟਾਈਮਜ਼ੋਨ ਮੁਤਾਬਕ ਅੱਜ ਦੀ ਸਹੀ ਮਿਤੀ (YYYY-MM-DD)
     function getTodayLocalISO() {
       const now = new Date();
       const offset = now.getTimezoneOffset();
@@ -363,8 +415,8 @@
           if (item.name && item.name.trim().toLowerCase() === personName.trim().toLowerCase()) {
             historyRecords.push({ month: mName, ...item });
             if (item.phone && !matchedPhone) matchedPhone = item.phone;
-            if (item.type === 'credit') totalReceived += item.amount;
-            else totalGiven += item.amount;
+            if (item.type === 'credit') totalReceived += Number(item.amount) || 0;
+            else totalGiven += Number(item.amount) || 0;
           }
         });
       });
@@ -405,7 +457,7 @@
               </span>
             </td>
             <td class="p-3 text-right font-bold text-sm ${isCredit ? 'text-emerald-600' : 'text-rose-600'}">
-              ${isCredit ? '+' : '-'} ₹${row.amount.toLocaleString('en-IN')}
+              ${isCredit ? '+' : '-'} ₹${Number(row.amount).toLocaleString('en-IN')}
             </td>
           `;
           tableBody.appendChild(tr);
@@ -420,31 +472,36 @@
     };
 
     function renderApp() {
-      let records = allMonthsData[viewingMonth] ? [...allMonthsData[viewingMonth]] : [];
+      // ਪੁਰਾਣੀਆਂ ਮੈਨੁਅਲ Opening Balance ਐਂਟਰੀਆਂ ਛੱਡ ਕੇ ਸਿਰਫ਼ ਅਸਲੀ ਐਂਟਰੀਆਂ ਲਓ
+      let records = (allMonthsData[viewingMonth] || []).filter(t => !t.name || !t.name.includes('Opening Balance'));
 
       // ਮਿਤੀ ਮੁਤਾਬਕ ਸਾਰਟ ਕਰਨਾ (Recent date first)
       records.sort((a, b) => new Date(b.date) - new Date(a.date));
 
-      let totalCredit = 0;
-      let totalDebit = 0;
+      // ਪਿਛਲੇ ਸਾਰੇ ਮਹੀਨਿਆਂ ਦਾ ਬਚਿਆ ਹੋਇਆ ਬੈਲੈਂਸ (Opening Balance)
+      const previousBalance = calculatePreviousBalance(viewingMonth);
+
+      let monthIncome = 0;
+      let monthExpense = 0;
       let memberCredits = {};
 
       records.forEach(t => {
+        const amt = Number(t.amount) || 0;
         if (t.type === 'credit') {
-          totalCredit += t.amount;
-          if (!t.name.includes('Opening Balance')) {
-            memberCredits[t.name] = (memberCredits[t.name] || 0) + t.amount;
-          }
+          monthIncome += amt;
+          memberCredits[t.name] = (memberCredits[t.name] || 0) + amt;
         } else {
-          totalDebit += t.amount;
+          monthExpense += amt;
         }
       });
 
-      const netBalance = totalCredit - totalDebit;
+      const totalAvailableFunds = previousBalance + monthIncome;
+      const closingNetBalance = totalAvailableFunds - monthExpense;
 
-      document.getElementById('totalCreditDisplay').innerText = `₹${totalCredit.toLocaleString('en-IN')}`;
-      document.getElementById('totalDebitDisplay').innerText = `₹${totalDebit.toLocaleString('en-IN')}`;
-      document.getElementById('netBalanceDisplay').innerText = `₹${netBalance.toLocaleString('en-IN')}`;
+      document.getElementById('prevBalanceDisplay').innerText = `₹${previousBalance.toLocaleString('en-IN')}`;
+      document.getElementById('totalCreditDisplay').innerText = `₹${monthIncome.toLocaleString('en-IN')}`;
+      document.getElementById('totalDebitDisplay').innerText = `₹${monthExpense.toLocaleString('en-IN')}`;
+      document.getElementById('netBalanceDisplay').innerText = `₹${closingNetBalance.toLocaleString('en-IN')}`;
       document.getElementById('ledgerTitle').innerText = `${viewingMonth} ਦੀਆਂ ਐਂਟਰੀਆਂ (Ledger)`;
 
       // Member Summary
@@ -454,7 +511,7 @@
       document.getElementById('memberCountBadge').innerText = `${memberKeys.length} ਮੈਂਬਰ`;
 
       if (memberKeys.length === 0) {
-        memberList.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">ਕੋਈ ਕ੍ਰੈਡਿਟ ਰਿਕਾਰਡ ਨਹੀਂ ਹੈ</p>`;
+        memberList.innerHTML = `<p class="text-xs text-slate-400 py-4 text-center">ਇਸ ਮਹੀਨੇ ਕੋਈ ਕ੍ਰੈਡਿਟ ਰਿਕਾਰਡ ਨਹੀਂ ਹੈ</p>`;
       } else {
         memberKeys.forEach(name => {
           const div = document.createElement('div');
@@ -500,13 +557,13 @@
           <td class="p-3">
             <button onclick="openPersonHistory('${t.name.replace(/'/g, "\\'")}')" class="text-left font-semibold text-slate-800 hover:text-indigo-600 hover:underline flex items-center gap-1">
               ${t.name}
-              ${!t.name.includes('Opening Balance') ? '<i class="fa-solid fa-arrow-up-right-from-square text-[10px] text-slate-400"></i>' : ''}
+              <i class="fa-solid fa-arrow-up-right-from-square text-[10px] text-slate-400"></i>
             </button>
             ${t.phone ? `<div class="text-xs text-slate-400">${t.phone}</div>` : ''}
           </td>
           <td class="p-3">${typeBadge}</td>
           <td class="p-3 text-right font-bold ${isCredit ? 'text-emerald-600' : 'text-rose-600'}">
-            ${isCredit ? '+' : '-'} ₹${t.amount.toLocaleString('en-IN')}
+            ${isCredit ? '+' : '-'} ₹${Number(t.amount).toLocaleString('en-IN')}
           </td>
           <td class="p-3 text-center space-x-2">
             <button onclick="editEntry('${t.id}')" title="ਐਡਿਟ ਕਰੋ" class="text-indigo-600 hover:text-indigo-800 text-sm p-1">
@@ -522,7 +579,7 @@
     }
 
     window.exportToCSV = function() {
-      const recordsToExport = allMonthsData[viewingMonth] || [];
+      const recordsToExport = (allMonthsData[viewingMonth] || []).filter(t => !t.name || !t.name.includes('Opening Balance'));
       if (recordsToExport.length === 0) return alert("ਇਸ ਮਹੀਨੇ ਵਿੱਚ ਐਕਸਪੋਰਟ ਕਰਨ ਲਈ ਕੋਈ ਡਾਟਾ ਨਹੀਂ ਹੈ!");
 
       let csvRows = [];
@@ -545,7 +602,6 @@
       document.body.removeChild(link);
     };
 
-    // ਪੇਜ ਲੋਡ ਹੁੰਦੇ ਹੀ ਅੱਜ ਦੀ ਲੋਕਲ ਮਿਤੀ ਭਰੋ
     document.getElementById('date').value = getTodayLocalISO();
   </script>
 </head>
@@ -586,39 +642,49 @@
         </div>
       </div>
       <div class="text-xs text-slate-400 italic">
-        * ਬਿੰਦੀ (•) ਵਾਲੇ ਮਹੀਨੇ ਵਿੱਚ ਡਾਟਾ ਪਿਆ ਹੈ
+        * ਬਿੰਦੀ (•) ਵਾਲੇ ਮਹੀਨੇ ਵਿੱਚ ਐਂਟਰੀਆਂ ਪਈਆਂ ਹਨ
       </div>
     </div>
 
-    <!-- Counters -->
-    <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-4">
-        <div class="w-12 h-12 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center text-xl font-bold">
+    <!-- 4 Summary Cards: Previous Balance, Income, Expense, Net Remaining -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-3.5">
+        <div class="w-11 h-11 rounded-xl bg-amber-100 text-amber-600 flex items-center justify-center text-lg font-bold shrink-0">
+          <i class="fa-solid fa-clock-rotate-left"></i>
+        </div>
+        <div>
+          <span class="text-[11px] font-semibold text-slate-400 uppercase block">ਪਿਛਲਾ ਬਕਾਇਆ (Opening)</span>
+          <h2 class="text-xl font-bold text-amber-600" id="prevBalanceDisplay">₹0</h2>
+        </div>
+      </div>
+
+      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-3.5">
+        <div class="w-11 h-11 rounded-xl bg-emerald-100 text-emerald-600 flex items-center justify-center text-lg font-bold shrink-0">
           <i class="fa-solid fa-arrow-down-long"></i>
         </div>
         <div>
-          <span class="text-xs font-semibold text-slate-400 uppercase">ਕੁੱਲ ਆਮਦਨ (Income)</span>
-          <h2 class="text-2xl font-bold text-emerald-600" id="totalCreditDisplay">₹0</h2>
+          <span class="text-[11px] font-semibold text-slate-400 uppercase block">ਇਸ ਮਹੀਨੇ ਆਮਦਨ (Income)</span>
+          <h2 class="text-xl font-bold text-emerald-600" id="totalCreditDisplay">₹0</h2>
         </div>
       </div>
 
-      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-4">
-        <div class="w-12 h-12 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center text-xl font-bold">
+      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-3.5">
+        <div class="w-11 h-11 rounded-xl bg-rose-100 text-rose-600 flex items-center justify-center text-lg font-bold shrink-0">
           <i class="fa-solid fa-arrow-up-long"></i>
         </div>
         <div>
-          <span class="text-xs font-semibold text-slate-400 uppercase">ਕੁੱਲ ਖਰਚਾ (Paid / Exp)</span>
-          <h2 class="text-2xl font-bold text-rose-600" id="totalDebitDisplay">₹0</h2>
+          <span class="text-[11px] font-semibold text-slate-400 uppercase block">ਇਸ ਮਹੀਨੇ ਖਰਚਾ (Paid)</span>
+          <h2 class="text-xl font-bold text-rose-600" id="totalDebitDisplay">₹0</h2>
         </div>
       </div>
 
-      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-4">
-        <div class="w-12 h-12 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center text-xl font-bold">
+      <div class="bg-white p-5 rounded-2xl shadow-sm border border-slate-200 flex items-center gap-3.5">
+        <div class="w-11 h-11 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center text-lg font-bold shrink-0">
           <i class="fa-solid fa-wallet"></i>
         </div>
         <div>
-          <span class="text-xs font-semibold text-slate-400 uppercase">ਬਾਕੀ ਬੈਲੈਂਸ (Net Balance)</span>
-          <h2 class="text-2xl font-bold text-indigo-700" id="netBalanceDisplay">₹0</h2>
+          <span class="text-[11px] font-semibold text-slate-400 uppercase block">ਕੁੱਲ ਬਚਿਆ ਬੈਲੈਂਸ (Net)</span>
+          <h2 class="text-xl font-bold text-indigo-700" id="netBalanceDisplay">₹0</h2>
         </div>
       </div>
     </div>
